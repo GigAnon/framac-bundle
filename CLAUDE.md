@@ -197,6 +197,7 @@ Do not "fix" these back. Each one was observed in a real log.
   - Same file and same line in 33.0 and 34.0~beta. Text output: `main: defined at <file>:<line> (<n> statements);`.
   - Test `<mode>-script-listfun`: `frama-c-script list-functions tests/eva.c` must print `main: defined at`. The mock frama-c fails `-load-module` the way the real one does.
   - Ships in 33.0-1.2 (`_rev=1.2`) and 34.0-beta-1.0. On the owner's 33 volume the patch applies once and dune recompiles only that module.
+  - **First real 33.0 build with it (2026-11-30, test branch commit 17742ef = this code + a WP patch): `dir-script-listfun` FAILed** (twice; it PASSed on 34). The library was linked (`gen_static_exe: extra libraries linked: frama-c.analysis-scripts`), the script line patched to `-list-functions`, and `list_functions.ml` is byte-identical in 33.0 and 34.0-beta. Cause pending the test's log. **33.0-1.2 must not ship until this is understood.**
 - **Frama-C 34.0~beta "Selenium" (2026-11-17).**
   - Tagged 2026-11-13. `frama-c.34.0~beta` is in opam-repository (tarball `frama-c-34.0-beta-Selenium.tar.gz`, sha256 `ab9e089c…`, checked).
     - **OCaml ≥ 5.2** ("New minimal OCaml version: 5.2", Changelog 2026-07-24). INSTALL.md and its own `dev/docker` use OCaml **5.5.0**, so the profile does too.
@@ -298,7 +299,7 @@ It then runs the real `build.sh` and `run-tests.sh` on the untarred AppImage, wi
 4. **33.0-1.1 (ZeroMQ + Apron)** was released on 2026-10-10 (v33.0-1.1). rc1: a good bundle with a broken test client (see "ZeroMQ and Apron").
 5. **Frama-C 34.0~beta → bundle 34.0-beta-1.0: first real build green (2026-11-17), self-test 0 FAIL / 0 WARN** (see the facts above).
    - rc1 published and run by the agent: 122 PASS, 0 FAIL, 0 WARN. Next: RHEL 9.8 and Ivette on a real display (owner), then the final `v34.0-beta-1.0`.
-   - Also next: 33.0-1.2 (`list-functions` fix only; the owner's 33 volume patches and recompiles one module).
+   - Also next: 33.0-1.2 (`list-functions` fix): FAILs on the first real 33.0 build (see "frama-c-script list-functions"). The WP backport of `ec749a964f` is tested separately on branch `test/wp-resolve-backport` (33.0-1.1 + backport, bundle `33.0-1.1-wp`).
 6. **Optional dependencies audit (2026-10-10):**
    - `frama-c.33.0` depopts: `apron`, `zmq` (now in `OPTIONAL_DEPS`).
    - `conf-graphviz {post}`: `dot` not bundled. Frama-C writes `.dot` files (`-cg`, `-pdg-dot`, Aorai) for the user to render; Ivette draws with the wasm graphviz inside `app.asar`.
