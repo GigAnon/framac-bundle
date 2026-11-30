@@ -297,6 +297,20 @@ EOS
         result WARN "$m-script-yaml" "no bundled python and no host python3 >= 3.10 with PyYAML: make-machdep unavailable"
     fi
 
+    # 5d. WP proof scripts replayed by Qed alone (-wp-prover qed,script): the
+    #     upstream modmask test, both scripts closed by Qed with no external
+    #     prover.  Frama-C 33.0 records no result for a goal that is already
+    #     trivial (Wpo.resolve, fixed upstream by ec749a964f, backported by
+    #     lib/patch_sources.py) and says 0 / 2.
+    rm -rf "$WORK/$m-wpscript"; mkdir -p "$WORK/$m-wpscript"
+    cp -r "$TESTS/wp_script/." "$WORK/$m-wpscript/"
+    (cd "$WORK/$m-wpscript" && runl "$m-wp-script" "$fc" frama-c -wp -wp-par 1 -wp-prover qed,script \
+        -wp-session modmask.session modmask.i)
+    set -- $(wp_counts "$LOGS/$m-wp-script.log")
+    if [ "${1:-}" = 2 ] && [ "${2:-}" = 2 ]; then
+        result PASS "$m-wp-script" "proof scripts replayed by Qed: 2/2"
+    else result FAIL "$m-wp-script" "proof scripts replayed by Qed: ${1:-?}/${2:-?} (2/2 expected; 0/2 = unfixed Wpo.resolve, see log)"; fi
+
     # 6. Why3 prover detection as seen from WP
     runl "$m-wp-detect" "$fc" frama-c -wp-detect; wd=$?
     if grep -q "is unknown" "$LOGS/$m-wp-detect.log"; then

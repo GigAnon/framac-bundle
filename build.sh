@@ -36,7 +36,7 @@ SRC_DIR=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 : "${FRAMAC_VERSION:=33.0}"
 # revision of this bundle (scripts, components); the published version is
 # <Frama-C version>-<bundle revision>, e.g. 33.0-1.0
-: "${BUNDLE_REV:=1.1}"
+: "${BUNDLE_REV:=1.1-wp}"   # test branch: 33.0-1.1 + WP backport (ec749a964f)
 BUNDLE_VERSION="$FRAMAC_VERSION-$BUNDLE_REV"
 : "${OCAML_VERSION:=4.14.2}"
 : "${OCAML_FLAMBDA:=0}"
@@ -321,6 +321,21 @@ for pkg in $EXTRA_PLUGINS; do
         rm -f "$STAMPS/framac-build" "$STAMPS/framac-static"   # rebuild with it
     fi
 done
+
+# ------------------------------- 2c. source patches for the static frama-c
+# lib/patch_sources.py: backport of Frama-C ec749a964f into WP's wpo.ml.
+# A patch applied now means Frama-C must be rebuilt (dune: WP only).
+say "source patches"
+pout=$(python3 "$SRC_DIR/lib/patch_sources.py" "$FC_SRC") || { echo "$pout"; die "source patch failed (lib/patch_sources.py)"; }
+echo "$pout" | tee "$LOGDIR/source-patches.txt"
+if echo "$pout" | grep -q '^patched: [1-9]'; then rm -f "$STAMPS/framac-build" "$STAMPS/framac-static"; fi
+# a volume last built by a newer bundle (33.0-1.2) links frama-c.analysis-scripts
+# into the static frama-c: relink it the 1.1 way
+if grep -qs 'frama-c.analysis-scripts' "$FC_SRC/src/init/boot/fcai_static/dune"; then
+    warn "the static frama-c on this volume links frama-c.analysis-scripts (newer bundle): relinking without it"
+    rm -f "$STAMPS/framac-static"
+fi
+if [ "${STOP_AFTER:-}" = source-patches ]; then say "STOP_AFTER=source-patches"; exit 0; fi
 
 # ----------------------- 3. regular build (discovers the plug-in libraries)
 if step framac-build; then
@@ -885,7 +900,7 @@ APPIMAGE_EXTRACT_AND_RUN=1 "$AI" -version
 # -------------------------------------------------------- 12. delivery
 say "delivery archive"
 install -m 755 "$SRC_DIR/delivery/install.sh" "$SRC_DIR/delivery/run-tests.sh" "$SRC_DIR/delivery/setup_completion.sh" "$DIST/"
-cp "$SRC_DIR"/delivery/tests/* "$DIST/tests/"
+cp -r "$SRC_DIR"/delivery/tests/. "$DIST/tests/"
 cp "$SRC_DIR/delivery/README-offline.md" "$DIST/README.md"
 cp "$APPDIR/usr/share/fcai/build-info" "$DIST/build-info.txt"
 (cd "$DIST" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)

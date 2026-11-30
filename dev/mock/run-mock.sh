@@ -45,6 +45,13 @@ echo "ocaml=4.14.2 flambda=0 o3=0" > "$R/stamps/ocaml-conf"
 # itself still runs: install + findlib check through the mock ocamlfind)
 echo "zmq apron" > "$R/stamps/optdeps-conf"
 echo "LGPL (mock)" > "$R/src/frama-c-33.0/LICENSE"
+# wp/wpo.ml as the real build leaves it: backport of ec749a964f applied by
+# lib/patch_sources.py; the stage below is "built" from this tree, so its
+# frama-c replays WP scripts correctly iff the tree is patched
+mkdir -p "$R/src/frama-c-33.0/src/plugins/wp"
+cp "$MOCKSRC/wpo.ml" "$R/src/frama-c-33.0/src/plugins/wp/"
+python3 -I -B "$REPO/lib/patch_sources.py" "$R/src/frama-c-33.0" | grep -q '^patched: 1$' \
+    || { echo "MOCK FAIL: patch_sources.py did not patch the wpo.ml fixture"; exit 1; }
 cat > "$R/bin/opam" <<EOF
 #!/bin/bash
 # mock opam: 'opam exec ... -- CMD' runs CMD with the mock tools first in PATH
@@ -64,7 +71,8 @@ chmod +x "$R/bin/opam"
 STAGE="$R/stage"
 rm -rf "$STAGE"; mkdir -p "$STAGE/bin" "$STAGE/share/frama-c/share/libc" \
     "$STAGE/share/frama-c/share/machdeps" "$STAGE/lib/frama-c/plugins"
-sed "s|@STAGE@|$STAGE|g" "$MOCKSRC/frama-c-static.in" > "$STAGE/bin/frama-c-static"
+WPO_FIXED=0; grep -q 'fcai: patched by framac-bundle' "$R/src/frama-c-33.0/src/plugins/wp/wpo.ml" && WPO_FIXED=1
+sed -e "s|@STAGE@|$STAGE|g" -e "s|@WPO_FIXED@|$WPO_FIXED|g" "$MOCKSRC/frama-c-static.in" > "$STAGE/bin/frama-c-static"
 chmod +x "$STAGE/bin/frama-c-static"
 for h in stdio.h string.h stdint.h limits.h stdlib.h; do
     echo "/* mock $h */ int printf(const char*, ...); unsigned long strlen(const char*); char* strcpy(char*,const char*); typedef int int32_t;" \
@@ -154,6 +162,37 @@ for l in frama-c-eva.core frama-c-eva.apron.core frama-c-eva.numerors.core frama
     case " $libs " in *" $l "*) ;; *) echo "MOCK FAIL: gen_static_exe misses $l (got: $libs)"; exit 1;; esac
 done
 echo "ok    gen_static_exe: plug-in sub-packages (eva.apron) are linked"
+# --- patch_sources.py: wpo.ml backport applied once, left alone when upstream
+# already has the fix (34.0-beta layout), refused on an unknown resolve
+PSX="$W/patchwpo"; rm -rf "$PSX"; mkdir -p "$PSX/src/plugins/wp" "$PSX/t34/plugins/wp/src" "$PSX/bad/src/plugins/wp"
+cp "$MOCKSRC/wpo.ml" "$PSX/src/plugins/wp/"
+python3 -I -B "$REPO/lib/patch_sources.py" "$PSX" | grep -q '^patched: 1$' \
+    && python3 -I -B "$REPO/lib/patch_sources.py" "$PSX" | grep -q '^patched: 0$' \
+    && grep -q 'p = Prover.CFG || p = Prover.Qed' "$PSX/src/plugins/wp/wpo.ml" \
+    && ! grep -q '^  is_trivial g ||' "$PSX/src/plugins/wp/wpo.ml" \
+    || { echo "MOCK FAIL: patch_sources.py: wpo.ml backport not applied or not idempotent"; exit 1; }
+sed 's/^  is_trivial g ||$/  List.exists\n    (fun (p, v) -> (p = Prover.CFG || p = Qed) \&\& VCS.is_valid v)\n    (get_results g)\n  ||/' \
+    "$MOCKSRC/wpo.ml" > "$PSX/t34/plugins/wp/src/wpo.ml"
+python3 -I -B "$REPO/lib/patch_sources.py" "$PSX/t34" | grep -q 'upstream fix ec749a964f already present' \
+    && ! grep -q 'fcai: patched' "$PSX/t34/plugins/wp/src/wpo.ml" \
+    || { echo "MOCK FAIL: patch_sources.py touched a wpo.ml that already has the upstream fix"; exit 1; }
+sed '/^  is_trivial g ||$/d' "$MOCKSRC/wpo.ml" > "$PSX/bad/src/plugins/wp/wpo.ml"
+python3 -I -B "$REPO/lib/patch_sources.py" "$PSX/bad" >/dev/null 2>&1 \
+    && { echo "MOCK FAIL: patch_sources.py accepted a wpo.ml whose resolve it does not recognise"; exit 1; }
+echo "ok    patch_sources.py: wpo.ml backport (ec749a964f) applied once, skipped on 34, strict"
+# the wp-script test (tests/wp_script, run as run-tests.sh does it): an
+# unfixed frama-c (as built from a tree without the backport) gives 0 / 2
+for fx in 0 1; do
+    X="$PSX/fc$fx"; mkdir -p "$X/bin" "$X/loc/share/machdeps" "$X/run"
+    sed -e "s|@STAGE@|stage|g" -e "s|@WPO_FIXED@|$fx|g" "$MOCKSRC/frama-c-static.in" > "$X/bin/frama-c"; chmod +x "$X/bin/frama-c"
+    cp -r "$REPO/delivery/tests/wp_script/." "$X/run/"
+    (cd "$X/run" && DUNE_DIR_LOCATIONS="frama-c:share:$X/loc" "$X/bin/frama-c" -wp -wp-par 1 -wp-prover qed,script \
+        -wp-session modmask.session modmask.i) > "$X/out.txt" 2>&1
+    got=$(grep -E 'Proved goals:' "$X/out.txt" | tail -n1 | sed -E 's/.*Proved goals: *([0-9]+) *\/ *([0-9]+).*/\1 \2/')
+    want="0 2"; [ $fx = 1 ] && want="2 2"
+    [ "$got" = "$want" ] || { echo "MOCK FAIL: wp-script with WPO_FIXED=$fx: '$got', expected '$want' ($X/out.txt)"; exit 1; }
+done
+echo "ok    wp-script: unfixed Wpo.resolve gives 0/2 (as real 33.0), backported 2/2"
 
 # --- the real build.sh, from step 5 on ---------------------------------------
 rm -rf "$W/dist" "${XDG_RUNTIME_DIR:-/tmp}/fcai-$(id -u)" "/tmp/fcai-$(id -u)"
@@ -199,12 +238,12 @@ grep -q '^OCAML_VERSION=4.14.2$' "$R/AppDir/usr/share/fcai/build-info" \
     || mfail "build-info: OCAML_VERSION is not plain '4.14.2' (flambda is off by default)"
 [ ! -e "$R/logs/o3-probe.txt" ] || mfail "-O3 probe ran although flambda is off"
 echo "ok    default compiler: plain 4.14.2, no OCAMLPARAM (recorded in build-info)"
-[ "$("$R/AppDir/AppRun" --fcai-version)" = 33.0-1.1 ] || mfail "--fcai-version is not 33.0-1.1"
-ls "$W/dist"/frama-c-33.0-1.1-offline-x86_64.tar >/dev/null 2>&1 \
-    && tar -tf "$W/dist"/frama-c-33.0-1.1-offline-x86_64.tar | grep -q 'Frama-C-33.0-1.1-x86_64.AppImage$' \
-    || mfail "delivery names do not carry the bundle version 33.0-1.1"
+[ "$("$R/AppDir/AppRun" --fcai-version)" = 33.0-1.1-wp ] || mfail "--fcai-version is not 33.0-1.1-wp"
+ls "$W/dist"/frama-c-33.0-1.1-wp-offline-x86_64.tar >/dev/null 2>&1 \
+    && tar -tf "$W/dist"/frama-c-33.0-1.1-wp-offline-x86_64.tar | grep -q 'Frama-C-33.0-1.1-wp-x86_64.AppImage$' \
+    || mfail "delivery names do not carry the bundle version 33.0-1.1-wp"
 grep -qE '^BUNDLE_COMMIT=[0-9a-f]{7,}(-dirty)?$' "$R/AppDir/usr/share/fcai/build-info" || mfail "build-info: BUNDLE_COMMIT is not a commit"
-echo "ok    bundle version 33.0-1.1: --fcai-version, tar and AppImage names, BUNDLE_COMMIT"
+echo "ok    bundle version 33.0-1.1-wp: --fcai-version, tar and AppImage names, BUNDLE_COMMIT"
 
 # --- the delivery archive, as on the offline target ----------------------------
 T="$W/target"; rm -rf "$T"; mkdir -p "$T/home"
@@ -350,4 +389,27 @@ rc=0; (cd "$W" && BUILD_ROOT="$X" OUT_DIR="$X/dist" OPTIONAL_DEPS="zmq bogus" ST
 [ $rc != 0 ] && grep -q "OPTIONAL_DEPS: unknown 'bogus'" "$X/out2.txt" \
     || { echo "MOCK FAIL: an unknown optional dependency was accepted ($X/out2.txt)"; exit 1; }
 echo "ok    optional dependencies: added to an old volume -> Frama-C rebuilt (deps kept); unknown name refused"
+
+# --- a volume last built by 33.0-1.2 (frama-c.analysis-scripts linked into the
+# static frama-c): this branch relinks it without; an unpatched wpo.ml gets
+# the backport and forces the Frama-C rebuild
+echo "==> volume from a newer bundle"
+X="$W/newer"; rm -rf "$X"; mkdir -p "$X/bin"
+cp -a "$R/stamps" "$X/stamps"; cp "$R/bin/opam" "$X/bin/opam"
+cp -a "$R/src" "$X/src"; rm -rf "$X/src/frama-c-33.0/_build"   # the tree as built (wpo.ml patched, MetAcsl vendored)
+mkdir -p "$X/src/frama-c-33.0/src/init/boot/fcai_static"
+echo '(executable (name empty_file) (libraries frama-c.kernel frama-c.analysis-scripts frama-c.boot))' \
+    > "$X/src/frama-c-33.0/src/init/boot/fcai_static/dune"
+(cd "$W" && BUILD_ROOT="$X" OUT_DIR="$X/dist" EXTRA_PLUGINS= STOP_AFTER=source-patches bash "$REPO/build.sh") > "$X/out.txt" 2>&1 \
+    || { echo "MOCK FAIL: build.sh STOP_AFTER=source-patches failed ($X/out.txt)"; exit 1; }
+[ -e "$X/stamps/framac-build" ] && [ ! -e "$X/stamps/framac-static" ] && grep -q 'relinking without it' "$X/out.txt" \
+    && grep -q 'wpo.ml: already patched' "$X/out.txt" \
+    || { echo "MOCK FAIL: newer-volume relink / already patched wpo.ml ($X/out.txt)"; exit 1; }
+cp -a "$R/stamps/." "$X/stamps/"; rm -f "$X/src/frama-c-33.0/src/init/boot/fcai_static/dune"
+cp "$MOCKSRC/wpo.ml" "$X/src/frama-c-33.0/src/plugins/wp/"
+(cd "$W" && BUILD_ROOT="$X" OUT_DIR="$X/dist" EXTRA_PLUGINS= STOP_AFTER=source-patches bash "$REPO/build.sh") > "$X/out2.txt" 2>&1 \
+    || { echo "MOCK FAIL: build.sh STOP_AFTER=source-patches failed ($X/out2.txt)"; exit 1; }
+[ ! -e "$X/stamps/framac-build" ] && [ ! -e "$X/stamps/framac-static" ] && grep -q '^patched: 1$' "$X/out2.txt" \
+    || { echo "MOCK FAIL: an unpatched wpo.ml did not force the Frama-C rebuild ($X/out2.txt)"; exit 1; }
+echo "ok    source patches: wpo.ml backport forces a rebuild; a 1.2 static link (analysis-scripts) is relinked"
 

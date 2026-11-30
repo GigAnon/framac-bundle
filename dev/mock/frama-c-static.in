@@ -5,7 +5,7 @@ baked="$prefix/@STAGE@/share/frama-c/share"; share="$baked"   # like the relocat
 IFS=: read -ra L <<< "${DUNE_DIR_LOCATIONS:-}"
 for ((j=0;j+2<${#L[@]};j+=3)); do [ "${L[$j]}:${L[$j+1]}" = "frama-c:share" ] && { share="${L[$j+2]}/share"; break; }; done
 [ -d "$share/machdeps" ] || { case " $* " in *" -version "*|*" -plugins "*|*" -print-share-path "*|*"-h "*) ;; *) echo "[kernel] User Error: Could not find directory machdeps in Frama-C share"; exit 1;; esac; }
-args=("$@"); prover=alt-ergo; files=(); mode=""
+args=("$@"); prover=alt-ergo; files=(); mode=""; session=""
 for ((i=0;i<${#args[@]};i++)); do a=${args[$i]}
   case "$a" in
     -server-socket) echo "[server] listening"; sleep 120; exit 0;;
@@ -32,12 +32,29 @@ for ((i=0;i<${#args[@]};i++)); do a=${args[$i]}
     -wp) mode=wp;; -eva) mode=eva;;
     -wp-prover) i=$((i+1)); prover=${args[$i]};;
     -wp-timeout|-wp-par) i=$((i+1));;
+    -wp-session) i=$((i+1)); session=${args[$i]};;
+    *.i) files+=("$a");;
     -then|-print) ;;
     -no-autoload-plugins|-wp-rte) ;;
     *.c) files+=("$a");;
   esac
 done
-for f in "${files[@]}"; do gcc -C -E -I. -nostdinc -undef -dD -I"$baked/libc" "$f" -o /dev/null || { echo "[kernel] User Error: preprocessing failed"; exit 1; }; done
+for f in "${files[@]}"; do [ "${f%.i}" != "$f" ] && continue   # .i: already preprocessed, like the real one
+  gcc -C -E -I. -nostdinc -undef -dD -I"$baked/libc" "$f" -o /dev/null || { echo "[kernel] User Error: preprocessing failed"; exit 1; }; done
+# WP proof scripts closed by Qed alone (tests/wp_script, upstream wp_tip/modmask):
+# real 33.0 records no Qed result for an already trivial goal (Wpo.resolve) and
+# reports the scripts [Unsuccess]; @WPO_FIXED@ = the tree this stage was "built"
+# from had lib/patch_sources.py's backport of ec749a964f
+if [ "$mode" = wp ] && [ "$prover" = qed,script ]; then
+  n=0; for f in "${files[@]}"; do n=$((n + $(grep -c 'check lemma' "$f"))); done
+  ok=0; [ @WPO_FIXED@ = 1 ] && [ -n "$session" ] && ok=$(ls "$session"/script/*.json 2>/dev/null | wc -l)
+  [ "$ok" -gt "$n" ] && ok=$n
+  echo "[wp] $n goals scheduled"
+  if [ "$ok" = "$n" ]; then echo "[wp] Proved goals:    $n / $n"; echo "  Script:          $n (Tactics 5) (Qed 39/39)"
+  else echo "[wp] [Unsuccess] typed_check_lemma_and_modulo_u (Tactics 4) (Qed 36/37)"
+       echo "[wp] Proved goals:    $ok / $n"; echo "  Unsuccess:       $((n - ok))"; fi
+  exit 0
+fi
 if [ "$mode" = wp ]; then
   IFS=, read -ra ps <<< "$prover"
   for p in "${ps[@]}"; do
